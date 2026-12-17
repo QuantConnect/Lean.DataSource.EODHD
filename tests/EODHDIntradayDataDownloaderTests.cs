@@ -31,6 +31,18 @@ public class EODHDIntradayDataDownloaderTests
     private static readonly DateTime _referenceDate = new(2024, 1, 2);
 
     [Test]
+    public void RangeCoversTheDeploymentDate()
+    {
+        // The process date defaults to the deployment date: the range must not end before it starts
+        var deploymentDate = new DateTime(2026, 12, 16);
+
+        var endOfRange = EODHDIntradayDataDownloader.GetEndOfRange(deploymentDate);
+
+        Assert.AreEqual(new DateTime(2026, 12, 16, 23, 59, 59), endOfRange);
+        Assert.LessOrEqual(deploymentDate, endOfRange);
+    }
+
+    [Test]
     public void RemoveOutliersKeepsRegularBars()
     {
         var bars = CreateDay(_referenceDate, 1300m, 500).ToList();
