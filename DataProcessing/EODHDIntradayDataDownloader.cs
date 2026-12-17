@@ -65,7 +65,7 @@ public class EODHDIntradayDataDownloader : EODHDBaseDataDownloader
     /// <param name="destinationFolder">The folder where alternative data would be saved</param>
     /// <param name="dataFolder">The LEAN data folder where the minute quote data will be saved</param>
     /// <param name="apiKey">The Vendor API key</param>
-    /// <param name="deploymentDate">The deployment date. Data is processed up to the end of the previous day</param>
+    /// <param name="deploymentDate">The deployment date. Data is processed up to the end of this day</param>
     /// <param name="symbols">The EODHD symbols to download, e.g. USDKRW.FOREX</param>
     public EODHDIntradayDataDownloader(string destinationFolder, string dataFolder, string apiKey, DateTime deploymentDate, IEnumerable<string> symbols)
         : base(destinationFolder, apiKey, deploymentDate)
@@ -82,8 +82,7 @@ public class EODHDIntradayDataDownloader : EODHDBaseDataDownloader
     public override async Task<bool> Run(DateTime processDate)
     {
         var success = true;
-        // The deployment date itself is still in progress: process up to the end of the previous day
-        var endOfRange = DeploymentDate.Date.AddSeconds(-1);
+        var endOfRange = GetEndOfRange(DeploymentDate);
         var marketHoursDatabase = MarketHoursDatabase.FromDataFolder();
 
         foreach (var vendorTicker in _symbols)
@@ -162,6 +161,13 @@ public class EODHDIntradayDataDownloader : EODHDBaseDataDownloader
 
         return success;
     }
+
+    /// <summary>
+    /// Gets the last moment of data to download: the end of the deployment date, as the other downloaders.
+    /// The process date defaults to the deployment date, so ending the range the day before leaves it empty
+    /// </summary>
+    /// <param name="deploymentDate">The deployment date</param>
+    public static DateTime GetEndOfRange(DateTime deploymentDate) => deploymentDate.Date.AddDays(1).AddSeconds(-1);
 
     /// <summary>
     /// Discards the bars whose prices are implausibly far from the prevailing price level.
