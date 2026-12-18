@@ -44,7 +44,8 @@ public class Program
         // Get the config values first before running. These values are set for us
         // automatically to the value set on the website when defining this data type
         var dataset = Config.Get("dataset-name", "intraday").Trim().ToLowerInvariant();
-        var destinationDirectory = Path.Combine(Config.Get("temp-output-directory", "/temp-output-directory"), "alternative");
+        var outputDirectory = Config.Get("temp-output-directory", "/temp-output-directory");
+        var destinationDirectory = Path.Combine(outputDirectory, "alternative");
         var deploymentDateValue = Environment.GetEnvironmentVariable("QC_DATAFLEET_DEPLOYMENT_DATE");
         var deploymentDate = string.IsNullOrWhiteSpace(deploymentDateValue) ? DateTime.UtcNow.Date : Parse.DateTimeExact(deploymentDateValue, "yyyyMMdd");
         var processDate = Parse.DateTimeExact(Config.Get("process-start-date", $"{deploymentDate:yyyyMMdd}"), "yyyyMMdd");
@@ -84,7 +85,7 @@ public class Program
                     Log.Error($"QuantConnect.DataProcessing.Program.Main(): The '{dataset}' dataset requires the \"symbols\" configuration, e.g. \"USDKRW.FOREX,EURUSD.FOREX\"");
                     Environment.Exit(1);
                 }
-                RunDownloader(dataset, processDate, () => new EODHDIntradayDataDownloader(destinationDirectory, Globals.DataFolder, apiKey, deploymentDate, symbols));
+                RunDownloader(dataset, processDate, () => new EODHDIntradayDataDownloader(destinationDirectory, Globals.DataFolder, outputDirectory, apiKey, deploymentDate, symbols));
                 break;
 
             default:
