@@ -18,9 +18,11 @@ using QuantConnect.Data;
 using QuantConnect.Data.Market;
 using QuantConnect.Logging;
 using QuantConnect.Securities;
+using QuantConnect.Util;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -47,6 +49,7 @@ public class EODHDIntradayDataDownloader : EODHDBaseDataDownloader
     private const int _minimumBarsForDailyReference = 10;
 
     private readonly string _dataFolder;
+    private readonly string _outputFolder;
     private readonly string[] _symbols;
 
     /// <summary>
@@ -63,14 +66,17 @@ public class EODHDIntradayDataDownloader : EODHDBaseDataDownloader
     /// Creates a new instance of <see cref="EODHDIntradayDataDownloader"/>
     /// </summary>
     /// <param name="destinationFolder">The folder where alternative data would be saved</param>
-    /// <param name="dataFolder">The LEAN data folder where the minute quote data will be saved</param>
+    /// <param name="dataFolder">The LEAN data folder holding the stored minute quote data, read-only</param>
+    /// <param name="outputFolder">The folder where the minute quote data will be saved, in the LEAN layout</param>
     /// <param name="apiKey">The Vendor API key</param>
     /// <param name="deploymentDate">The deployment date. Data is processed up to the end of this day</param>
     /// <param name="symbols">The EODHD symbols to download, e.g. USDKRW.FOREX</param>
-    public EODHDIntradayDataDownloader(string destinationFolder, string dataFolder, string apiKey, DateTime deploymentDate, IEnumerable<string> symbols)
+    public EODHDIntradayDataDownloader(string destinationFolder, string dataFolder, string outputFolder, string apiKey, DateTime deploymentDate,
+        IEnumerable<string> symbols)
         : base(destinationFolder, apiKey, deploymentDate)
     {
         _dataFolder = dataFolder;
+        _outputFolder = outputFolder;
         _symbols = symbols.ToArray();
     }
 
@@ -90,7 +96,7 @@ public class EODHDIntradayDataDownloader : EODHDBaseDataDownloader
             var stopwatch = Stopwatch.StartNew();
             var symbol = Symbol.Create(vendorTicker.Split('.')[0], SecurityType.Forex, Market.Oanda);
             var dataTimeZone = marketHoursDatabase.GetDataTimeZone(Market.Oanda, symbol, SecurityType.Forex);
-            var writer = new LeanDataWriter(Resolution.Minute, symbol, _dataFolder, TickType.Quote, writePolicy: WritePolicy.Merge);
+            var writer = new LeanDataWriter(Resolution.Minute, symbol, _outputFolder, TickType.Quote, writePolicy: WritePolicy.Merge);
             var windowStart = processDate.Date;
 
             Log.Trace($"EODHDIntradayDataDownloader.Run(): Start processing {vendorTicker} {_interval} data from {windowStart:yyyyMMdd} to {endOfRange:yyyyMMdd}");
@@ -144,6 +150,7 @@ public class EODHDIntradayDataDownloader : EODHDBaseDataDownloader
                     var bars = RemoveOutliers([.. quoteBars.Values.OrderBy(x => x.Time)]);
                     if (bars.Count != 0)
                     {
+                        CopyStoredFiles(_dataFolder, _outputFolder, symbol, bars.Select(x => x.Time.Date));
                         writer.Write(bars);
                     }
                 }
@@ -160,6 +167,25 @@ public class EODHDIntradayDataDownloader : EODHDBaseDataDownloader
         }
 
         return success;
+    }
+
+    /// <summary>
+    /// Copies the stored files of the given dates into the output folder, unless already there, so the merge keeps
+    /// the rows already published: the data folder is read-only and only the output folder is synchronized
+    /// </summary>
+    public static void CopyStoredFiles(string dataFolder, string outputFolder, Symbol symbol, IEnumerable<DateTime> dates)
+    {
+        foreach (var date in dates.Distinct())
+        {
+            var stored = LeanData.GenerateZipFilePath(dataFolder, symbol, date, Resolution.Minute, TickType.Quote);
+            var output = LeanData.GenerateZipFilePath(outputFolder, symbol, date, Resolution.Minute, TickType.Quote);
+            if (File.Exists(output) || !File.Exists(stored))
+            {
+                continue;
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(output));
+            File.Copy(stored, output);
+        }
     }
 
     /// <summary>

@@ -16,11 +16,13 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using NUnit.Framework;
 using NUnit.Framework.Legacy;
 using QuantConnect.Data.Market;
 using QuantConnect.DataProcessing;
+using QuantConnect.Util;
 
 namespace QuantConnect.DataLibrary.Tests;
 
@@ -40,6 +42,37 @@ public class EODHDIntradayDataDownloaderTests
 
         Assert.AreEqual(new DateTime(2026, 12, 16, 23, 59, 59), endOfRange);
         Assert.LessOrEqual(deploymentDate, endOfRange);
+    }
+
+    [Test]
+    public void CopyStoredFilesSeedsTheOutputWithoutOverwriting()
+    {
+        // The data folder is read-only in production: the merge must start from a copy in the output folder
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var dataFolder = Path.Combine(root, "data");
+        var outputFolder = Path.Combine(root, "output");
+        var stored = new DateTime(2026, 12, 17);
+        var written = new DateTime(2026, 12, 18);
+        var missing = new DateTime(2026, 12, 19);
+        try
+        {
+            string PathOf(string folder, DateTime date) => LeanData.GenerateZipFilePath(folder, _symbol, date, Resolution.Minute, TickType.Quote);
+            foreach (var (folder, date, content) in new[] { (dataFolder, stored, "stored"), (dataFolder, written, "stored"), (outputFolder, written, "written") })
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(PathOf(folder, date)));
+                File.WriteAllText(PathOf(folder, date), content);
+            }
+
+            EODHDIntradayDataDownloader.CopyStoredFiles(dataFolder, outputFolder, _symbol, [stored, stored, written, missing]);
+
+            Assert.AreEqual("stored", File.ReadAllText(PathOf(outputFolder, stored)));
+            Assert.AreEqual("written", File.ReadAllText(PathOf(outputFolder, written)));
+            Assert.IsFalse(File.Exists(PathOf(outputFolder, missing)));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
     }
 
     [Test]
