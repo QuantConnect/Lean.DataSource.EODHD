@@ -18,8 +18,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using NUnit.Framework;
 using NUnit.Framework.Legacy;
+using QuantConnect.Data;
 using QuantConnect.Data.Market;
 using QuantConnect.DataProcessing;
 using QuantConnect.Util;
@@ -73,6 +75,54 @@ public class EODHDIntradayDataDownloaderTests
         {
             Directory.Delete(root, true);
         }
+    }
+
+    // New York time up to 2021-01-07, in winter and summer
+    [TestCase("2020-01-14 12:00", "2020-01-14 17:00")]
+    [TestCase("2020-07-15 12:00", "2020-07-15 16:00")]
+    [TestCase("2021-01-07 23:59", "2021-01-08 04:59")]
+    // UTC since then
+    [TestCase("2021-01-08 00:00", "2021-01-08 00:00")]
+    [TestCase("2021-07-14 12:00", "2021-07-14 12:00")]
+    [TestCase("2026-12-16 12:00", "2026-12-16 12:00")]
+    public void GetsUtcTime(string vendorTime, string expected)
+    {
+        Assert.AreEqual(Time.ParseDate(expected), EODHDIntradayDataDownloader.GetUtcTime(Time.ParseDate(vendorTime)));
+    }
+
+    [Test]
+    public void RunWritesTheUtcDateAndKeepsTheStoredRows()
+    {
+        var date = new DateTime(2026, 12, 18);
+        RunTest(date, [date, date.AddMinutes(1), date.AddDays(1).AddMinutes(-1)], (dataFolder, outputFolder, run) =>
+        {
+            // Stored by an earlier run: the row at 00:01 is downloaded again and the one at 00:02 is not
+            var stored = GetPath(dataFolder, date);
+            new LeanDataWriter(Resolution.Minute, _symbol, dataFolder, TickType.Quote)
+                .Write([CreateBar(date.AddMinutes(1), 1000m), CreateBar(date.AddMinutes(2), 1000m)]);
+            var storedContent = File.ReadAllBytes(stored);
+
+            Assert.IsTrue(run());
+
+            var rows = QuantConnect.Compression.ReadLines(GetPath(outputFolder, date)).Select(x => x.Split(',')).ToList();
+            CollectionAssert.AreEqual(new[] { "0", "60000", "120000", "86340000" }, rows.Select(x => x[0]));
+            CollectionAssert.AreEqual(new[] { "1300", "1300", "1000", "1300" }, rows.Select(x => x[4]));
+            Assert.AreEqual(1, Directory.GetFiles(outputFolder, "*.zip", SearchOption.AllDirectories).Length);
+            CollectionAssert.AreEqual(storedContent, File.ReadAllBytes(stored));
+        });
+    }
+
+    [Test]
+    public void RunFailsWhenTheDataIsNotWritten()
+    {
+        var date = new DateTime(2026, 12, 18);
+        RunTest(date, [date], (_, outputFolder, run) =>
+        {
+            // The file can't be created because there is a folder with its name. LEAN logs the error but doesn't throw
+            Directory.CreateDirectory(GetPath(outputFolder, date));
+
+            Assert.IsFalse(run());
+        });
     }
 
     [Test]
@@ -184,5 +234,34 @@ public class EODHDIntradayDataDownloaderTests
     {
         var bar = new Bar(price, price, price, price);
         return new QuoteBar(time, _symbol, bar, 0m, bar, 0m, Time.OneMinute);
+    }
+
+    private static string GetPath(string folder, DateTime date) => LeanData.GenerateZipFilePath(folder, _symbol, date, Resolution.Minute, TickType.Quote);
+
+    /// <summary>
+    /// Runs the downloader for a date in temporary folders, with a vendor response that has a bar at each of the given times
+    /// </summary>
+    private static void RunTest(DateTime date, DateTime[] vendorTimes, Action<string, string, Func<bool>> test)
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var dataFolder = Path.Combine(root, "data");
+        var outputFolder = Path.Combine(root, "output");
+        try
+        {
+            var response = "[" + string.Join(",", vendorTimes.Select(time =>
+                $"{{\"timestamp\":{new DateTimeOffset(time, TimeSpan.Zero).ToUnixTimeSeconds()},\"open\":1300,\"high\":1300,\"low\":1300,\"close\":1300}}")) + "]";
+            using var downloader = new TestDownloader(dataFolder, outputFolder, date, response);
+            test(dataFolder, outputFolder, () => downloader.Run(date).Result);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    private class TestDownloader(string dataFolder, string outputFolder, DateTime date, string response)
+        : EODHDIntradayDataDownloader(Path.Combine(outputFolder, "alternative"), dataFolder, outputFolder, "key", date, ["USDKRW.FOREX"])
+    {
+        protected override Task<string> HttpRequester(string url) => Task.FromResult(response);
     }
 }

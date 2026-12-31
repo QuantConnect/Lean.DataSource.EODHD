@@ -48,6 +48,10 @@ public class EODHDIntradayDataDownloader : EODHDBaseDataDownloader
     // Sparser days fall back to the median of the whole downloaded window
     private const int _minimumBarsForDailyReference = 10;
 
+    // The vendor timestamps are documented as UTC, but they are New York wall-clock time before this date.
+    // Measured against OANDA's 1-minute candles, and against the weekly close and open for USDKRW
+    private static readonly DateTime _utcStartDate = new(2021, 1, 8);
+
     private readonly string _dataFolder;
     private readonly string _outputFolder;
     private readonly string[] _symbols;
@@ -130,16 +134,13 @@ public class EODHDIntradayDataDownloader : EODHDBaseDataDownloader
                     foreach (var bar in JsonConvert.DeserializeObject<List<EODHDIntradayBar>>(result, JsonSerializerSettings)
                         .Where(x => x.Open.HasValue && x.High.HasValue && x.Low.HasValue && x.Close.HasValue))
                     {
-                        // The vendor timestamps are documented as UTC but are actually New York wall-clock time:
-                        // prices match true-UTC references at a +4h/+5h (EDT/EST) shift, and the FX weekly
-                        // close/open anchors at 17:00 labeled time year-round. The request window bounds share
-                        // the vendor convention, so filter before converting to the data time zone.
+                        // The request window bounds share the vendor convention, so filter before converting to the data time zone
                         var vendorTime = DateTimeOffset.FromUnixTimeSeconds(bar.Timestamp).UtcDateTime;
                         if (vendorTime < windowStart || vendorTime > windowEnd)
                         {
                             continue;
                         }
-                        var time = vendorTime.ConvertToUtc(TimeZones.NewYork).ConvertFromUtc(dataTimeZone);
+                        var time = GetUtcTime(vendorTime).ConvertFromUtc(dataTimeZone);
                         quoteBars[time] = new QuoteBar(time, symbol,
                             new Bar(bar.Open.Value, bar.High.Value, bar.Low.Value, bar.Close.Value), 0m,
                             new Bar(bar.Open.Value, bar.High.Value, bar.Low.Value, bar.Close.Value), 0m,
@@ -152,6 +153,10 @@ public class EODHDIntradayDataDownloader : EODHDBaseDataDownloader
                     {
                         CopyStoredFiles(_dataFolder, _outputFolder, symbol, bars.Select(x => x.Time.Date));
                         writer.Write(bars);
+                        if (!IsWritten(_outputFolder, symbol, bars))
+                        {
+                            success = false;
+                        }
                     }
                 }
                 catch (Exception e)
@@ -186,6 +191,35 @@ public class EODHDIntradayDataDownloader : EODHDBaseDataDownloader
             Directory.CreateDirectory(Path.GetDirectoryName(output));
             File.Copy(stored, output);
         }
+    }
+
+    /// <summary>
+    /// Checks that the bars are in the output files: the writer logs a failed write but doesn't throw
+    /// </summary>
+    private static bool IsWritten(string outputFolder, Symbol symbol, List<QuoteBar> bars)
+    {
+        var result = true;
+        foreach (var dailyBars in bars.GroupBy(x => x.Time.Date))
+        {
+            var path = LeanData.GenerateZipFilePath(outputFolder, symbol, dailyBars.Key, Resolution.Minute, TickType.Quote);
+            var lines = File.Exists(path) ? Compression.ReadLines(path).ToHashSet() : [];
+            var missing = dailyBars.Count(x => !lines.Contains(LeanData.GenerateLine(x, symbol.SecurityType, Resolution.Minute)));
+            if (missing != 0)
+            {
+                Log.Error($"EODHDIntradayDataDownloader.IsWritten(): {missing} of {dailyBars.Count()} bars were not written to {path}");
+                result = false;
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Converts a vendor time to UTC
+    /// </summary>
+    /// <param name="vendorTime">The vendor time, in New York time before 2021-01-08 and in UTC since then</param>
+    public static DateTime GetUtcTime(DateTime vendorTime)
+    {
+        return vendorTime < _utcStartDate ? vendorTime.ConvertToUtc(TimeZones.NewYork) : vendorTime;
     }
 
     /// <summary>
