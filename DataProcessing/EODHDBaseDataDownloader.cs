@@ -91,7 +91,7 @@ public partial class EODHDBaseDataDownloader : IDisposable
     /// <param name="url">URL to send GET request for</param>
     /// <returns>Content as string</returns>
     /// <exception cref="Exception">Failed to get data after exceeding retries</exception>
-    protected async Task<string> HttpRequester(string url)
+    protected virtual async Task<string> HttpRequester(string url)
     {
         url = Uri.EscapeUriString($"{url}&api_token={_apiToken}");
 
